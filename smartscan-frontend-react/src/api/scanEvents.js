@@ -23,3 +23,28 @@ export async function submitScanEvent(api, payload) {
 export function formatScanWarning(warning) {
   return SCAN_WARNING_MESSAGES[warning] || String(warning).replace(/_/g, ' ');
 }
+
+export async function submitScanAssessment(api, payload) {
+  try {
+    const response = await api.post('/v1/assessments', { ...payload, eventId: payload.eventId || crypto.randomUUID() }, { timeout: 12000 });
+    if (![200, 201].includes(response?.status) || response.data?.assessment?.policyVersion !== 'v2-evidence-1'
+      || !Array.isArray(response.data.assessment.findings) || !Array.isArray(response.data.flags)
+      || response.data.product?.serialNumber !== payload.serialNumber
+      || response.data.product?.contractAddress?.toLowerCase() !== payload.contractAddress?.toLowerCase()
+      || (payload.chainId != null && String(response.data.product?.chainId) !== String(payload.chainId))) throw new Error('Invalid assessment');
+    return { warnings: response.data.flags, assessment: response.data.assessment };
+  } catch {
+    return { warnings: [SCAN_RISK_CHECK_UNAVAILABLE], assessment: null };
+  }
+}
+
+export async function readAssessment(api, serialNumber, expected = {}) {
+  try {
+    const response = await api.get(`/v1/assessments/${encodeURIComponent(serialNumber)}`, { timeout: 12000 });
+    const assessment = response.data?.assessment;
+    return response.status === 200 && assessment?.policyVersion === 'v2-evidence-1'
+      && assessment.subject?.serialNumber === serialNumber && Array.isArray(assessment.findings)
+      && (!expected.contractAddress || response.data.product?.contractAddress?.toLowerCase() === expected.contractAddress.toLowerCase())
+      && (expected.chainId == null || String(response.data.product?.chainId) === String(expected.chainId)) ? assessment : null;
+  } catch { return null; }
+}

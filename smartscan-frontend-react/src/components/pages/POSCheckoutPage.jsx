@@ -37,7 +37,7 @@ import POSCustomerReceiptModal from './POSCustomerReceiptModal';
 import { CONTRACT_ADDRESS, CONTRACT_ABI, CHAIN_RPC_URL, CHAIN_ID, CHAIN_NAME, ensureConfiguredNetwork } from '../../config/contract';
 import api from '../../api/axios';
 import { parseProductQr } from '../../api/productQr';
-import { autoDetectLocation } from '../../utils/locationResolver';
+import { captureBusinessLocation } from '../../utils/transactionLocation';
 
 const STAGE_LABELS = {
     0: 'None',
@@ -72,9 +72,6 @@ export default function POSCheckoutPage() {
     // Shift History
     const [shiftLog, setShiftLog] = useState([]);
 
-    // Location state
-    const [storeLocation, setStoreLocation] = useState('Retail Store Floor');
-
     const inputRef = useRef(null);
 
     // Auto-focus barcode scanner input on mount and after scans
@@ -83,13 +80,6 @@ export default function POSCheckoutPage() {
             inputRef.current.focus();
         }
     }, [cameraOpen, currentResult]);
-
-    // Fast background location resolution
-    useEffect(() => {
-        autoDetectLocation((loc) => {
-            if (loc?.formatted) setStoreLocation(loc.formatted);
-        }).catch(() => {});
-    }, []);
 
     // Web Audio Confirmation Synthesizer
     const playPOSChime = useCallback((type = 'success') => {
@@ -174,7 +164,7 @@ export default function POSCheckoutPage() {
                     storeId: 'STORE-01',
                     registerId: 'REG-01',
                     cashierName: auth?.username || 'Cashier',
-                    location: storeLocation,
+                    location: (await captureBusinessLocation(auth?.username)).chainLocation,
                 });
                 product = backendRes.data;
             }
@@ -293,6 +283,9 @@ export default function POSCheckoutPage() {
         setPosNotice(null);
 
         try {
+            setPosNotice({ type: 'info', message: 'Capturing transaction location...' });
+            const captured = await captureBusinessLocation(auth?.username);
+            const storeLocation = captured.chainLocation;
             // 1. First priority: Autonomous Headless Fast-Sign via Facility Keystore (Zero MetaMask Popups)
             if (autoSignEnabled) {
                 setPosNotice({ type: 'info', message: '⚡ Fast-signing on blockchain via Facility Custody Keystore...' });
@@ -307,6 +300,7 @@ export default function POSCheckoutPage() {
 
                     const updated = {
                         ...currentResult,
+                        location: storeLocation,
                         isSold: true,
                         status: 'SOLD_FINALIZED',
                         canSell: false,
@@ -356,6 +350,7 @@ export default function POSCheckoutPage() {
             // Update local state to SOLD
             const updated = {
                 ...currentResult,
+                location: storeLocation,
                 isSold: true,
                 status: 'SOLD_FINALIZED',
                 canSell: false,
@@ -379,6 +374,9 @@ export default function POSCheckoutPage() {
 
     const content = (
         <Box sx={{ width: '100%', maxWidth: 1320, boxSizing: 'border-box', margin: '0 auto', p: { xs: 1.5, sm: 3, xl: 4 } }}>
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+                Sales record your device location with permission. If unavailable, the record uses a labelled profile address or states that location is unavailable.
+            </Typography>
             {/* Register header */}
             <Box sx={{
                 display: 'flex',

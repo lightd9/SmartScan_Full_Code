@@ -150,6 +150,7 @@ const POSCustomerReceiptModal = ({
                     <div style={{ marginBottom: '10px', fontSize: '10.5px' }}>
                         <div><strong>RECEIPT ID: </strong>{receiptId}</div>
                         <div><strong>CASHIER: </strong>{cashierName}</div>
+                        {receiptData?.location && <div style={{ overflowWrap: 'anywhere' }}><strong>RECORDED LOCATION: </strong>{receiptData.location}</div>}
                         <div><strong>STATUS: </strong>100% AUTHENTIC (VERIFIED)</div>
                     </div>
 

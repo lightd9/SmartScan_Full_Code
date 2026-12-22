@@ -32,8 +32,8 @@ import {
   CHAIN_NAME,
   assertConfiguredChain,
 } from '../../config/contract';
-import { getApiUrl } from '../../api/axios';
-import { formatScanWarning } from '../../api/scanEvents';
+import api, { getApiUrl } from '../../api/axios';
+import { formatScanWarning, readAssessment } from '../../api/scanEvents';
 import {
   getRegisteredProduct,
   parseHistoryTimestamp,
@@ -67,6 +67,11 @@ const Product = () => {
   const [custodianName, setCustodianName] = useState('');
   const [custodianRole, setCustodianRole] = useState(0);
   const [recordedRetailer, setRecordedRetailer] = useState('');
+  // Only confirmed receipt/sale events from the current custodian count here.
+  const retailerLocation = [...history].reverse().find(event =>
+    event.actorRole === 4 && [2, 3].includes(event.action) &&
+    event.actorWallet?.toLowerCase() === custodian.toLowerCase()
+  );
   const [observedSeller, setObservedSeller] = useState('');
   const [sellerMismatch, setSellerMismatch] = useState(false);
   const [loadError, setLoadError] = useState('');
@@ -84,6 +89,18 @@ const Product = () => {
   const querySerial = new URLSearchParams(location.search).get('serialNumber');
   const qrData = location.state?.qrData || urlSerial || querySerial;
   const scanWarnings = location.state?.warnings || [];
+  const [assessment, setAssessment] = useState(location.state?.assessment || null);
+
+  useEffect(() => {
+    let active = true;
+    if (location.state?.assessment) { setAssessment(location.state.assessment); return; }
+    setAssessment(null);
+    try {
+      const { serialNumber } = parseProductQr(qrData, CONTRACT_ADDRESS);
+      readAssessment(api, serialNumber, { contractAddress: CONTRACT_ADDRESS, chainId: CHAIN_ID }).then(result => { if (active) setAssessment(result); });
+    } catch { /* Identifier errors are shown by the product loader. */ }
+    return () => { active = false; };
+  }, [qrData, location.state?.assessment]);
 
   useEffect(() => {
     if (qrData) {
@@ -403,7 +420,7 @@ const Product = () => {
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <span className="status-pill green">
               <VerifiedRoundedIcon sx={{ fontSize: 13, mr: 0.5 }} />
-              On-Chain Verified
+              Registered identity
             </span>
           </div>
         </Box>
@@ -421,6 +438,14 @@ const Product = () => {
           }}
         >
           {/* Status alerts if any */}
+          <Box sx={{ mb: 3 }} aria-label="Verification findings">
+            <Typography variant="h6">Verification findings</Typography>
+            {assessment ? <>
+              <Typography variant="body2" sx={{ my: 1 }}>{assessment.coverage.assessed} of {assessment.coverage.expected} evidence areas assessed. This is not an authenticity score.</Typography>
+              {assessment.findings.map(finding => <Alert key={finding.code} severity={finding.state === 'concern' ? 'warning' : 'info'} sx={{ mb: 1 }}>{finding.explanation}</Alert>)}
+              <Typography variant="caption">Assessed {new Date(assessment.assessedAt).toLocaleString()}. Findings describe the recorded evidence at that time.</Typography>
+            </> : <Alert severity="info">Detailed assessment is unavailable. A registered identifier alone does not prove a product's physical contents.</Alert>}
+          </Box>
           {loadError && (
             <Alert severity="error" sx={{ mb: 2, borderRadius: '12px' }}>
               {loadError}
@@ -590,6 +615,10 @@ const Product = () => {
               <>
                 <Typography sx={{ fontSize: '0.78rem', color: '#64748B', mb: 1.5 }}>
                   Recorded on chain: <strong>{recordedRetailer}</strong>
+                </Typography>
+                <Typography sx={{ fontSize: '0.78rem', color: '#64748B', mb: 1.5, overflowWrap: 'anywhere' }}>
+                  Recorded {retailerLocation?.action === 3 ? 'sale' : 'receipt'} location: {retailerLocation?.location || 'Not recorded'}.
+                  {' '}Compare these details with the seller. A device estimate or profile address does not prove physical presence.
                 </Typography>
                 <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}>
                   <TextField

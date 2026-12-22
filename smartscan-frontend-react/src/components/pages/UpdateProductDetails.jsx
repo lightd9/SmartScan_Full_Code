@@ -23,7 +23,7 @@ import { formatScanWarning } from '../../api/scanEvents';
 import { formatContractError } from '../../utils/contractErrors';
 import { parseProductQr } from '../../api/productQr';
 import { determineCustodyAction } from '../../utils/stageActions';
-import { autoDetectLocation, detectLocation } from '../../utils/locationResolver';
+import { captureBusinessLocation } from '../../utils/transactionLocation';
 
 const UpdateProductDetails = () => {
 
@@ -159,19 +159,12 @@ const UpdateProductDetails = () => {
             setLocationNotice('Resolving location (device & network)...');
         }
         try {
-            const apiKey = process.env.REACT_APP_GEOCODING_API_KEY;
-            await autoDetectLocation({
-                googleApiKey: apiKey,
-                onUpdate: (res) => {
-                    if (isLocationManuallyEditedRef.current) return;
-                    if (res.latitude) setCurrLatitude(res.latitude);
-                    if (res.longitude) setCurrLongtitude(res.longitude);
-                    if (res.location) {
-                        setCurrLocation(res.location.replace(/,/g, ';'));
-                    }
-                    setLocationNotice(res.notice || 'Location resolved successfully.');
-                },
-            });
+            const res = await captureBusinessLocation(auth?.username);
+            if (isLocationManuallyEditedRef.current) return;
+            setCurrLatitude(res.latitude ?? '');
+            setCurrLongtitude(res.longitude ?? '');
+            setCurrLocation(res.address);
+            setLocationNotice(res.notice);
         } catch (err) {
             console.warn('Location detection failed:', err);
             if (!currLocation) {
@@ -180,7 +173,7 @@ const UpdateProductDetails = () => {
         } finally {
             setIsDetectingLocation(false);
         }
-    }, [currLocation]);
+    }, [currLocation, auth?.username]);
 
     const handleDetectLocation = () => {
         resolveLocationProgressive(true);
@@ -211,6 +204,12 @@ const UpdateProductDetails = () => {
         setIsSubmitting(true);
 
         try {
+            setStatusText('Capturing transaction location...');
+            const captured = await captureBusinessLocation(auth?.username, {
+                manualAddress: isLocationManuallyEditedRef.current ? currLocation : undefined,
+            });
+            const eventLocation = captured.chainLocation;
+            const eventTimestamp = dayjs().unix().toString();
             // 1. First Priority: Autonomous Fast Facility Keystore Execution (Zero MetaMask Popups)
             if (autoSignEnabled) {
                 if (!serialNumber) {
@@ -235,7 +234,7 @@ const UpdateProductDetails = () => {
                     const execRes = await axios.post('/api/custody/auto-execute', {
                         serialNumber,
                         action: desiredAction,
-                        location: currLocation,
+                        location: eventLocation,
                     });
 
                     setStatusText("Transaction confirmed! Reloading passport...");
@@ -258,7 +257,7 @@ const UpdateProductDetails = () => {
                         txHash: execRes.data.txHash,
                         blockNumber: execRes.data.blockNumber,
                         account: execRes.data.facility?.name || 'Facility Keystore',
-                        location: currLocation,
+                        location: eventLocation,
                     });
                     return;
                 } catch (autoErr) {
@@ -323,7 +322,7 @@ const UpdateProductDetails = () => {
                     await axios.post('/wallet/authorize-write', { walletAddress: wallet, action: 'confirm_delivery' });
 
                     setStatusText(`Confirm ${custodyAction.actionTitle} in your wallet popup...`);
-                    transaction = await productContract.confirmDelivery(serialNumber, currName, currLocation, currDate.toString());
+                    transaction = await productContract.confirmDelivery(serialNumber, currName, eventLocation, eventTimestamp);
                 } else if (currentStage === 1 || currentStage === 3) {
                     if (custodian.toLowerCase() !== wallet) {
                         throw new Error(currentStage === 1
@@ -335,13 +334,13 @@ const UpdateProductDetails = () => {
                         await axios.post('/wallet/authorize-write', { walletAddress: wallet, action: 'mark_sold' });
 
                         setStatusText(`Confirm ${custodyAction.actionTitle} in your wallet popup...`);
-                        transaction = await productContract.markSold(serialNumber, currName, currLocation, currDate.toString());
+                        transaction = await productContract.markSold(serialNumber, currName, eventLocation, eventTimestamp);
                     } else {
                         setStatusText(`Authorizing ${custodyAction.actionTitle}...`);
                         await axios.post('/wallet/authorize-write', { walletAddress: wallet, action: 'dispatch' });
 
                         setStatusText(`Confirm ${custodyAction.actionTitle} in your wallet popup...`);
-                        transaction = await productContract.dispatchProduct(serialNumber, ethers.ZeroAddress, currName, currLocation, currDate.toString());
+                        transaction = await productContract.dispatchProduct(serialNumber, ethers.ZeroAddress, currName, eventLocation, eventTimestamp);
                     }
                 } else {
                     throw new Error("This product is not ready for an action by this account.");
@@ -366,6 +365,7 @@ const UpdateProductDetails = () => {
                             : 'Product Dispatch Confirmed',
                     description: actionDescription,
                     txHash: transaction.hash,
+                    location: eventLocation,
                 });
                 setStatusText('');
                 setLoading('Custody event confirmed on the blockchain.');
@@ -390,6 +390,9 @@ const UpdateProductDetails = () => {
         try {
             if (!recallReason.trim()) throw new Error("Enter a recall reason.");
             if (!serialNumber) throw new Error("Product identifier is missing.");
+            const captured = await captureBusinessLocation(auth?.username, {
+                manualAddress: isLocationManuallyEditedRef.current ? currLocation : undefined,
+            });
             const { ethereum } = window;
             if (!ethereum) throw new Error("Install or enable a wallet to submit a recall.");
             await ethereum.request({ method: "eth_requestAccounts" });
@@ -404,11 +407,12 @@ const UpdateProductDetails = () => {
                 action: 'recall',
             });
             setStatusText("Confirm recall in your wallet popup...");
-            const transaction = await contract.recallProduct(serialNumber, recallReason, currName, currLocation, currDate.toString());
+            const transaction = await contract.recallProduct(serialNumber, recallReason, currName, captured.chainLocation, dayjs().unix().toString());
             setStatusText(`Recall submitted (${transaction.hash.slice(0, 10)}...). Waiting for confirmation...`);
             await transaction.wait();
             setSuccessInfo({
                 title: 'Emergency Product Recall Recorded',
+                location: captured.chainLocation,
                 description: 'Product recall has been finalized on-chain. All future scans will immediately warn consumers of this recall.',
                 txHash: transaction.hash,
             });
@@ -538,6 +542,7 @@ const UpdateProductDetails = () => {
                     <TextField
                         fullWidth
                         label="Current Location"
+                        disabled={isSubmitting}
                         multiline
                         minRows={2}
                         value={currLocation.replace(/;/g, ",")}
@@ -545,7 +550,7 @@ const UpdateProductDetails = () => {
                             isLocationManuallyEditedRef.current = true;
                             setCurrLocation(event.target.value.replace(/,/g, ';'));
                         }}
-                        helperText={locationNotice || "Automatically detected. Recorded with this on-chain event."}
+                        helperText={isLocationManuallyEditedRef.current ? 'Entered address; not device-verified.' : locationNotice || "Device location is refreshed when you submit."}
                     />
 
                     <Button

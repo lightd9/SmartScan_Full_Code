@@ -6,6 +6,7 @@ import dayjs from 'dayjs';
 
 import axios, { getApiUrl } from '../../api/axios';
 import useAuth from '../../hooks/useAuth';
+import { captureBusinessLocation } from '../../utils/transactionLocation';
 import { CONTRACT_ADDRESS, CONTRACT_ABI, CHAIN_NAME, BLOCK_EXPLORER_URL, CHAIN_RPC_URL } from '../../config/contract';
 import DashboardShell from '../shell/DashboardShell';
 import GreetingBanner from '../shell/GreetingBanner';
@@ -129,10 +130,12 @@ export default function ProductDetails() {
     setDispatchLoading(true);
     setActionNotice('');
     try {
+      setActionNotice('Capturing dispatch location...');
+      const captured = await captureBusinessLocation(auth?.username);
       const res = await axios.post('/api/custody/auto-execute', {
         serialNumber,
         action: 'dispatch',
-        location: productDb?.chain_location || 'Headquarters Distribution Facility',
+        location: captured.chainLocation,
         recipientWallet: ethers.ZeroAddress,
       });
 
@@ -381,6 +384,9 @@ export default function ProductDetails() {
                         '🚀 1-Click Dispatch to Distribution Network'
                       )}
                     </button>
+                    <p style={{ fontSize: 12, color: '#64748B' }}>
+                      Dispatch records device location with permission, or a labelled profile address if unavailable.
+                    </p>
                   </div>
                 ) : (
                   <div style={{ padding: '14px 16px', borderRadius: 10, backgroundColor: '#EFF6FF', border: '1px solid #BFDBFE', color: '#1E40AF', fontSize: '13.5px', fontWeight: 600, display: 'flex', alignItems: 'center', gap: 10 }}>

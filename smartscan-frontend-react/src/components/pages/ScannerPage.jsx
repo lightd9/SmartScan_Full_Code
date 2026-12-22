@@ -2,12 +2,13 @@ import { Box, Paper, Typography, Button, Checkbox, FormControlLabel, CircularPro
 import QrScanner from '../QrScanner';
 import { useCallback, useEffect, useState, useRef } from 'react';
 import useAuth from '../../hooks/useAuth';
+import { captureBusinessLocation } from '../../utils/transactionLocation';
 import { useNavigate } from 'react-router-dom';
 import { ethers } from 'ethers';
 import dayjs from 'dayjs';
-import { CONTRACT_ADDRESS, CONTRACT_ABI, CHAIN_NAME, CHAIN_RPC_URL, assertConfiguredChain } from '../../config/contract';
+import { CONTRACT_ADDRESS, CONTRACT_ABI, CHAIN_ID, CHAIN_NAME, CHAIN_RPC_URL, assertConfiguredChain } from '../../config/contract';
 import api from '../../api/axios';
-import { submitScanEvent } from '../../api/scanEvents';
+import { submitScanAssessment } from '../../api/scanEvents';
 import { parseProductQr } from '../../api/productQr';
 import QrCodeScannerRoundedIcon from '@mui/icons-material/QrCodeScannerRounded';
 import CameraAltRoundedIcon from '@mui/icons-material/CameraAltRounded';
@@ -35,6 +36,7 @@ const ScannerPage = () => {
     const [batchNotice, setBatchNotice] = useState(null);
     const [batchExecuting, setBatchExecuting] = useState(false);
     const lastScannedTimeRef = useRef(0);
+    const scanBusy = useRef(false);
 
     const { auth } = useAuth();
     const navigate = useNavigate();
@@ -50,12 +52,14 @@ const ScannerPage = () => {
                 // Location is optional
             }
         }
-        return submitScanEvent(api, payload);
+        return submitScanAssessment(api, { ...payload, chainId: CHAIN_ID, purpose: 'unspecified' });
     }, [shareLocation]);
 
     const verifyProductCode = useCallback(async (rawCode) => {
         const trimmed = (rawCode || '').trim();
-        if (!trimmed || verifying) return;
+        if (!trimmed || scanBusy.current) return;
+        scanBusy.current = true;
+        try {
 
         setVerifying(true);
         setStatus(`Verifying product on ${CHAIN_NAME}...`);
@@ -87,7 +91,7 @@ const ScannerPage = () => {
             await assertConfiguredChain(provider);
             const contract = new ethers.Contract(CONTRACT_ADDRESS, CONTRACT_ABI, provider);
             if (!(await contract.productExists(serialNumber))) {
-                const warnings = await recordScan(serialNumber, contractAddress);
+                const { warnings } = await recordScan(serialNumber, contractAddress);
                 setVerifying(false);
                 navigate('/fake-product', { state: { warning: 'This product identifier is not registered on the configured blockchain.', warnings } });
                 return;
@@ -108,7 +112,7 @@ const ScannerPage = () => {
                 navigate('/fake-product');
                 return;
             }
-            const warnings = await recordScan(serialNumber, contractAddress);
+            const { warnings, assessment } = await recordScan(serialNumber, contractAddress);
 
             if (Number(state.stage) === 5 || state.recalled) {
                 setVerifying(false);
@@ -118,15 +122,16 @@ const ScannerPage = () => {
 
             setVerifying(false);
             if (['admin', 'manufacturer', 'supplier', 'retailer'].includes(auth?.role)) {
-                navigate('/update-product', { state: { qrData: formattedQr, warnings } });
+                navigate('/update-product', { state: { qrData: formattedQr, warnings, assessment } });
             } else {
-                navigate('/authentic-product', { state: { qrData: formattedQr, warnings } });
+                navigate('/authentic-product', { state: { qrData: formattedQr, warnings, assessment } });
             }
         } catch (_err) {
             setVerifying(false);
             setStatus('Unable to reach the blockchain. Please check your connection and try again.');
         }
-    }, [verifying, recordScan, navigate, auth?.role]);
+        } finally { scanBusy.current = false; }
+    }, [recordScan, navigate, auth?.role]);
 
     // Audio confirmation synth beep (Zero dependencies, native Web Audio API)
     const playAudioBeep = useCallback((isSuccess = true) => {
@@ -278,6 +283,14 @@ const ScannerPage = () => {
 
         let completed = 0;
         let failed = 0;
+        let captured;
+        try {
+            captured = await captureBusinessLocation(auth?.username);
+        } catch (error) {
+            setBatchNotice({ type: 'error', message: error.message || 'Could not prepare the transaction location.' });
+            setBatchExecuting(false);
+            return;
+        }
 
         for (const item of batchQueue) {
             try {
@@ -288,7 +301,7 @@ const ScannerPage = () => {
                 await api.post('/api/custody/auto-execute', {
                     serialNumber: item.serialNumber,
                     action,
-                    location: 'Warehouse Receiving Dock Floor',
+                    location: captured.chainLocation,
                 });
                 completed++;
             } catch (err) {
@@ -632,6 +645,9 @@ const ScannerPage = () => {
                                 </div>
                             </div>
 
+                            {['supplier', 'retailer', 'manufacturer'].includes(auth?.role) && <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1 }}>
+                                Signing captures device location with permission. If unavailable, we record a labelled profile address or mark location unavailable.
+                            </Typography>}
                             <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 190, overflowY: 'auto' }}>
                                 {batchQueue.map((item, idx) => (
                                     <div

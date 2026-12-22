@@ -76,7 +76,7 @@ const FakeProduct = () => {
             letterSpacing: '-0.02em',
           }}
         >
-          {recalled ? 'Product Recall Warning' : 'Product Authentication Failed'}
+          {recalled ? 'Product Recall Warning' : 'Product Identity Unverified'}
         </Typography>
 
         <Typography
@@ -116,7 +116,7 @@ const FakeProduct = () => {
               lineHeight: 1.6,
             }}
           >
-            Do not purchase or accept this product until its cryptographic origin can be confirmed by the manufacturer.
+            Check the code and manufacturer coverage. A missing record alone does not establish that a product is counterfeit.
           </Typography>
         )}
 

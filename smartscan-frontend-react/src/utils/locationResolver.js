@@ -11,6 +11,16 @@
 /**
  * Helper to extract clean address string from BigDataCloud response
  */
+async function fetchJson(url) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 2500);
+  try {
+    const response = await fetch(url, { signal: controller.signal });
+    if (!response.ok) throw new Error('Location lookup unavailable');
+    return await response.json();
+  } finally { clearTimeout(timer); }
+}
+
 function formatBigDataCloudAddress(data) {
   const parts = [];
   if (data.locality && data.locality !== data.city) parts.push(data.locality);
@@ -32,8 +42,7 @@ export async function reverseGeocode(latitude, longitude, googleApiKey = '') {
   if (googleApiKey) {
     try {
       const gUrl = `https://maps.googleapis.com/maps/api/geocode/json?latlng=${latitude},${longitude}&key=${googleApiKey}`;
-      const res = await fetch(gUrl);
-      const data = await res.json();
+      const data = await fetchJson(gUrl);
       if (data.results && data.results[0]?.formatted_address) {
         return data.results[0].formatted_address;
       }
@@ -45,12 +54,9 @@ export async function reverseGeocode(latitude, longitude, googleApiKey = '') {
   // 2. Free client-side reverse geocoding via BigDataCloud (no API key required, CORS-enabled)
   try {
     const bdcUrl = `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${latitude}&longitude=${longitude}&localityLanguage=en`;
-    const res = await fetch(bdcUrl);
-    if (res.ok) {
-      const data = await res.json();
-      const formatted = formatBigDataCloudAddress(data);
-      if (formatted) return formatted;
-    }
+    const data = await fetchJson(bdcUrl);
+    const formatted = formatBigDataCloudAddress(data);
+    if (formatted) return formatted;
   } catch (e) {
     console.warn('BigDataCloud reverse geocode failed:', e);
   }
@@ -65,19 +71,16 @@ export async function reverseGeocode(latitude, longitude, googleApiKey = '') {
 export async function fetchIpLocation() {
   // Try BigDataCloud IP client
   try {
-    const res = await fetch('https://api.bigdatacloud.net/data/reverse-geocode-client');
-    if (res.ok) {
-      const data = await res.json();
-      const address = formatBigDataCloudAddress(data);
-      if (address) {
-        return {
-          location: address,
-          latitude: data.latitude,
-          longitude: data.longitude,
-          source: 'ip_estimate',
-          notice: `Location estimated from network (${address}). Review or edit if needed.`,
-        };
-      }
+    const data = await fetchJson('https://api.bigdatacloud.net/data/reverse-geocode-client');
+    const address = formatBigDataCloudAddress(data);
+    if (address) {
+      return {
+        location: address,
+        latitude: data.latitude,
+        longitude: data.longitude,
+        source: 'ip_estimate',
+        notice: `Location estimated from network (${address}). Review or edit if needed.`,
+      };
     }
   } catch (e) {
     console.warn('BigDataCloud IP lookup failed, trying backup provider:', e);
@@ -85,20 +88,17 @@ export async function fetchIpLocation() {
 
   // Backup: ipwho.is
   try {
-    const res = await fetch('https://ipwho.is/');
-    if (res.ok) {
-      const data = await res.json();
-      if (data.success !== false) {
-        const parts = [data.city, data.region, data.country].filter(Boolean);
-        const address = parts.join(', ');
-        return {
-          location: address,
-          latitude: data.latitude,
-          longitude: data.longitude,
-          source: 'ip_estimate',
-          notice: `Location estimated from network (${address}). Review or edit if needed.`,
-        };
-      }
+    const data = await fetchJson('https://ipwho.is/');
+    if (data.success !== false) {
+      const parts = [data.city, data.region, data.country].filter(Boolean);
+      const address = parts.join(', ');
+      return {
+        location: address,
+        latitude: data.latitude,
+        longitude: data.longitude,
+        source: 'ip_estimate',
+        notice: `Location estimated from network (${address}). Review or edit if needed.`,
+      };
     }
   } catch (e) {
     console.warn('ipwho.is lookup failed:', e);

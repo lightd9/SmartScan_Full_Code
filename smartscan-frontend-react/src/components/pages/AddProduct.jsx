@@ -12,7 +12,7 @@ import { useNavigate, useLocation } from 'react-router-dom';
 import Geocode from "react-geocode";
 import { CONTRACT_ADDRESS, CONTRACT_ABI, CHAIN_ID_HEX, CHAIN_NAME, CHAIN_RPC_URL, BLOCK_EXPLORER_URL, NATIVE_CURRENCY_NAME, NATIVE_CURRENCY_SYMBOL, NATIVE_CURRENCY_DECIMALS } from '../../config/contract';
 import { formatContractError } from '../../utils/contractErrors';
-import { autoDetectLocation, detectLocation } from '../../utils/locationResolver';
+import { captureBusinessLocation } from '../../utils/transactionLocation';
 import ThermalPackagingLabelModal from './ThermalPackagingLabelModal';
 
 function createProductIdentifier() {
@@ -54,6 +54,7 @@ const AddProduct = () => {
     const [isDispatched, setIsDispatched] = useState(false);
     const [dispatchLoading, setDispatchLoading] = useState(false);
     const [isLabelModalOpen, setIsLabelModalOpen] = useState(false);
+    const registrationLocationRef = useRef('');
 
     const { auth } = useAuth();
     const navigate = useNavigate();
@@ -89,6 +90,10 @@ const AddProduct = () => {
     };
 
     const resetForm = () => {
+        registrationLocationRef.current = '';
+        isLocationManuallyEditedRef.current = false;
+        setManuLocation('');
+        void resolveLocationProgressive(true);
         setSerialNumber(createProductIdentifier());
         setName("");
         setBrand("");
@@ -122,6 +127,8 @@ const AddProduct = () => {
     };
 
     const resumeProductRetry = (product) => {
+        isLocationManuallyEditedRef.current = false;
+        registrationLocationRef.current = product.chain_location || '[Location unavailable]';
         setSerialNumber(product.serialnumber);
         setName(product.name || "");
         setBrand(product.brand || "");
@@ -149,21 +156,12 @@ const AddProduct = () => {
             setChainNotice('Resolving location (device & network)...');
         }
         try {
-            const apiKey = process.env.REACT_APP_GEOCODING_API_KEY;
-            await autoDetectLocation({
-                googleApiKey: apiKey,
-                onUpdate: (res) => {
-                    if (isLocationManuallyEditedRef.current) return;
-                    if (res.latitude) setManuLatitude(res.latitude);
-                    if (res.longitude) setManuLongtitude(res.longitude);
-                    if (res.location) {
-                        setManuLocation(res.location.replace(/,/g, ';'));
-                    }
-                    if (res.notice) {
-                        setChainNotice(res.notice);
-                    }
-                },
-            });
+            const res = await captureBusinessLocation(auth?.username);
+            if (isLocationManuallyEditedRef.current || registrationLocationRef.current) return;
+            setManuLatitude(res.latitude ?? '');
+            setManuLongtitude(res.longitude ?? '');
+            setManuLocation(res.address);
+            setChainNotice(res.notice);
         } catch (err) {
             console.warn('Location detection failed:', err);
             if (!manuLocation) {
@@ -172,7 +170,7 @@ const AddProduct = () => {
         } finally {
             setIsDetectingLocation(false);
         }
-    }, [manuLocation]);
+    }, [manuLocation, auth?.username]);
 
     const handleDetectLocation = () => {
         resolveLocationProgressive(true);
@@ -214,10 +212,13 @@ const AddProduct = () => {
         setChainNotice("Initiating outbound transit dispatch via facility wallet...");
         try {
             setLoading("Dispatching consignment via facility wallet...");
+            const captured = await captureBusinessLocation(auth?.username, {
+                manualAddress: isLocationManuallyEditedRef.current ? manuLocation : undefined,
+            });
             const autoRes = await axios.post('/api/custody/auto-execute', {
                 serialNumber,
                 action: 'dispatch',
-                location: manuLocation,
+                location: captured.chainLocation,
                 recipientWallet: ethers.ZeroAddress,
             });
 
@@ -283,13 +284,19 @@ const AddProduct = () => {
         setLoading("1/3: Preparing product passport and digital asset...");
         setSubmitError("");
         try {
+            const registrationLocation = retry
+                ? registrationLocationRef.current || manuLocation || '[Location unavailable]'
+                : (await captureBusinessLocation(auth?.username, {
+                    manualAddress: isLocationManuallyEditedRef.current ? manuLocation : undefined,
+                })).chainLocation;
+            registrationLocationRef.current = registrationLocation;
             let imageName = savedImageName;
             if (retry) {
                 await axios.post(`/product/${encodeURIComponent(serialNumber)}/retry`);
             } else {
                 imageName = await uploadImage(image);
                 setSavedImageName(imageName);
-                await addProductDB(imageName);
+                await addProductDB(imageName, registrationLocation);
                 setProductCreated(true);
             }
 
@@ -301,7 +308,7 @@ const AddProduct = () => {
                 brand,
                 description: description.replace(/,/g, ';'),
                 image: imageName,
-                location: manuLocation,
+                location: registrationLocation,
                 manuDate: manuDate.toString(),
             });
 
@@ -324,10 +331,13 @@ const AddProduct = () => {
                 if (autoDispatchOnCreate) {
                     setLoading("Auto-dispatching product into distribution transit (Open Dispatch)...");
                     try {
+                        const dispatchedFrom = await captureBusinessLocation(auth?.username, {
+                            manualAddress: isLocationManuallyEditedRef.current ? manuLocation : undefined,
+                        });
                         await axios.post('/api/custody/auto-execute', {
                             serialNumber,
                             action: 'dispatch',
-                            location: manuLocation,
+                            location: dispatchedFrom.chainLocation,
                             recipientWallet: ethers.ZeroAddress,
                         });
                         setIsDispatched(true);
@@ -354,7 +364,7 @@ const AddProduct = () => {
         }
     };
 
-    const addProductDB = async (imageName) => {
+    const addProductDB = async (imageName, registrationLocation) => {
         const profileData = JSON.stringify({
             "serialNumber": serialNumber,
             "name": name,
@@ -362,7 +372,7 @@ const AddProduct = () => {
             "description": description.replace(/,/g, ';'),
             "image": imageName,
             "actor": manuName,
-            "location": manuLocation,
+            "location": registrationLocation,
             "timestamp": manuDate.toString(),
         });
         const res = await axios.post('/addproduct', profileData, {
@@ -738,12 +748,13 @@ const AddProduct = () => {
                             <TextField
                                 fullWidth
                                 label="Facility Location"
+                                disabled={Boolean(loading) || productCreated}
                                 value={manuLocation.replace(/;/g, ',')}
                                 onChange={(event) => {
                                     isLocationManuallyEditedRef.current = true;
                                     setManuLocation(event.target.value.replace(/,/g, ';'));
                                 }}
-                                helperText={chainNotice && chainNotice.includes('Location') ? chainNotice : "Recorded with this on-chain registration"}
+                                helperText="Device location is refreshed on submission. Edited addresses are labelled as entered; profile addresses are labelled as fallbacks."
                             />
 
                             <Button
@@ -752,7 +763,7 @@ const AddProduct = () => {
                                 fullWidth
                                 onClick={handleDetectLocation}
                                 sx={{ textTransform: 'none', fontWeight: 600, color: 'var(--color-primary)' }}
-                                disabled={isDetectingLocation}
+                                disabled={isDetectingLocation || Boolean(loading) || productCreated}
                             >
                                 {isDetectingLocation ? (
                                     <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
